@@ -1,0 +1,18 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {validateBase,jobId,validateSynthetic,createApi,pct,scatter} from '../src/api.mjs';
+const base='http://127.0.0.1:8000/api/v1',token='test-token-'.padEnd(48,'x'),id='12345678-1234-4234-8234-123456789abc';
+const synthetic={dataset_kind:'SYNTHETIC',production_approved:false};
+const response=(body,status=200)=>({ok:status>=200&&status<300,status,json:async()=>body});
+test('normalizes local base',()=>{assert.equal(validateBase(base+'/'),base);assert.equal(validateBase('http://localhost:8000/api/v1'),'http://localhost:8000/api/v1');});
+for(const url of ['https://example.com/api/v1','http://localhost:9000/api/v1','http://localhost:8000/api/v2','http://localhost:8000/api/v1?q=1','http://user@localhost:8000/api/v1','http://localhost.example.com:8000/api/v1']) test('rejects '+url,()=>assert.throws(()=>validateBase(url)));
+test('validates job IDs',()=>{assert.equal(jobId(id),id);assert.throws(()=>jobId('../secret'));});
+test('rejects unapproved result classification',()=>{assert.equal(validateSynthetic(synthetic),synthetic);assert.throws(()=>validateSynthetic({...synthetic,production_approved:true}));assert.throws(()=>validateSynthetic({...synthetic,dataset_kind:'REAL'}));});
+test('rejects short token',()=>assert.throws(()=>createApi(base,'short')));
+test('sends token only to loopback and prevents redirects',async()=>{const api=createApi(base,token,async(url,opts)=>{assert.equal(url,base+'/core/jobs');assert.equal(opts.headers.Authorization,'Bearer '+token);assert.equal(opts.redirect,'error');assert.equal(opts.credentials,'omit');return response({jobs:[]});});assert.deepEqual(await api.jobs(),{jobs:[]});});
+test('submits demo job',async()=>{const api=createApi(base,token,async(url,opts)=>{assert.equal(url,base+'/psli/analysis/demo');assert.equal(opts.method,'POST');return response({...synthetic,job_id:id},202);});assert.equal((await api.start()).job_id,id);});
+test('reads validated analysis section',async()=>{const api=createApi(base,token,async(url)=>{assert.equal(url,base+`/psli/analysis/${id}/IPDU/clustering`);return response({...synthetic,job_id:id,category:'IPDU',section:'clustering',data:{models:[]}});});assert.deepEqual(await api.section(id,'IPDU','clustering'),{models:[]});});
+test('rejects category and section mismatch',async()=>{const api=createApi(base,token,async()=>response({...synthetic,job_id:id,category:'CDU',section:'clustering'}));await assert.rejects(api.section(id,'IPDU','clustering'));await assert.rejects(api.section(id,'bad','clustering'));await assert.rejects(api.section(id,'IPDU','../bad'));});
+test('401 error never includes token',async()=>{const api=createApi(base,token,async()=>response({},401));await assert.rejects(api.jobs(),{message:'Invalid or expired local token.'});});
+test('formats missing metrics without inventing values',()=>{assert.equal(pct(null),'—');assert.equal(pct(.8),'80.0%');});
+test('PCA plot handles constant coordinates and absent data',()=>{assert.deepEqual(scatter(null),[]);const points=scatter({pca:{coordinates:[[1,1],[1,1]]},product_references:['a','b']});assert.equal(points.length,2);assert.ok(points.every(p=>Number.isFinite(p.x)&&Number.isFinite(p.y)));});
